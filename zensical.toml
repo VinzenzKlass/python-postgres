@@ -15,6 +15,7 @@ nav = [
     { "Quick Start" = "quickstart.md" },
     { "Guides" = [
         { "Applications" = "guides/client.md" },
+        { "LISTEN / NOTIFY" = "guides/listen_notify.md" },
         { "Extensions" = "guides/extensions.md" },
     ] },
     { "API Reference" = [
