@@ -30,3 +30,15 @@ class Transaction:
     ) -> list[T] | list[tuple[Any, ...]]:
         await exec_query(self._pool, self._cur, query, params, **kwargs)
         return (await self._cur.fetchall()) if self._cur.rownumber is not None else []
+
+    async def notify(self, channel: str, payload: str = "") -> None:
+        """
+        Send a notification on a PostgreSQL `LISTEN/NOTIFY` channel using `pg_notify`.
+        The notification is delivered when the surrounding transaction commits.
+
+        :param channel: The channel name to notify.
+        :param payload: Optional notification payload string. Defaults to `""`.
+        """
+        if not channel:
+            raise ValueError("Channel name must be non-empty.")
+        await exec_query(self._pool, self._cur, "SELECT pg_notify(%s, %s)", (channel, payload))

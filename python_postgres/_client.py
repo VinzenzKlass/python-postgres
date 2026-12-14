@@ -1,3 +1,4 @@
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from typing import Any, AsyncIterator, LiteralString, Optional, Type, TypeVar, overload
 
@@ -7,6 +8,7 @@ from psycopg.rows import class_row
 from psycopg_pool import AsyncConnectionPool
 from pydantic import BaseModel
 
+from ._listen import listen_channels
 from ._operations import exec_query, expand_values
 from ._transactions import Transaction
 from .types import AsyncConnectionPatch, Params, PydanticParams, Query
@@ -289,6 +291,51 @@ class Postgres:
         await self._ensure_open()
         async with self._pool.connection() as con:
             yield con
+
+    @asynccontextmanager
+    async def listen(
+        self,
+        *channels: str,
+        on_connect: Callable[[], Awaitable[None]] | None = None,
+        backoff_initial: float = 1.0,
+        backoff_max: float = 60.0,
+        backoff_reset_after: float = 30.0,
+    ) -> AsyncGenerator[AsyncIterator[psycopg.Notify]]:
+        """
+        Subscribe to one or more PostgreSQL `LISTEN/NOTIFY` channels on a dedicated autocommit
+        connection outside the pool, with automatic reconnect and capped exponential backoff.
+
+        :param channels: One or more channel names to listen on.
+        :param on_connect: Optional async callback invoked immediately after `LISTEN` succeeds on
+                           initial connect and after every reconnect.
+        :param backoff_initial: Initial reconnect backoff delay in seconds. Default is 1.0.
+        :param backoff_max: Maximum reconnect backoff delay in seconds. Default is 60.0.
+        :param backoff_reset_after: Seconds a connection must remain active before resetting
+                                    backoff on a subsequent disconnect. Default is 30.0.
+        """
+        async with listen_channels(
+            self._conninfo,
+            channels,
+            on_connect=on_connect,
+            backoff_initial=backoff_initial,
+            backoff_max=backoff_max,
+            backoff_reset_after=backoff_reset_after,
+        ) as notifies:
+            yield notifies
+
+    async def notify(self, channel: str, payload: str = "") -> None:
+        """
+        Send a notification on a PostgreSQL `LISTEN/NOTIFY` channel using `pg_notify`.
+
+        :param channel: The channel name to notify.
+        :param payload: Optional notification payload string. Defaults to `""`.
+        """
+        if not channel:
+            raise ValueError("Channel name must be non-empty.")
+        await self._ensure_open()
+        async with self._pool.connection() as con:
+            async with con.cursor() as cur:
+                await exec_query(self._pool, cur, "SELECT pg_notify(%s, %s)", (channel, payload))
 
     @property
     def is_open(self) -> bool:
