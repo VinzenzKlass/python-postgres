@@ -308,6 +308,73 @@ def test_listen_cancellation_closes_connection_and_propagates(
     assert created[0].closed is True
 
 
+def test_listen_early_break_closes_inner_notifies_generator(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pg = _make_pg()
+    inner_closed = False
+
+    async def fake_notifies() -> AsyncGenerator[psycopg.Notify]:
+        nonlocal inner_closed
+        try:
+            yield psycopg.Notify("jobs", "one", 1)
+            yield psycopg.Notify("jobs", "two", 2)
+        finally:
+            inner_closed = True
+
+    async def fake_connect(conninfo: str, *, autocommit: bool = False) -> _FakeConnection:
+        return _FakeConnection(fake_notifies)
+
+    monkeypatch.setattr(psycopg.AsyncConnection, "connect", staticmethod(fake_connect))
+
+    async def run() -> None:
+        async with pg.listen("jobs") as notifies:
+            async for _ in notifies:
+                break
+        assert inner_closed is True
+
+    asyncio.run(run())
+
+
+def test_listen_closes_connection_when_stream_aclose_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    pg = _make_pg()
+    created: list[_FakeConnection] = []
+    entered = asyncio.Event()
+
+    async def blocking_notifies() -> AsyncGenerator[psycopg.Notify]:
+        entered.set()
+        await asyncio.Future[None]()
+        yield psycopg.Notify("jobs", "", 1)  # pragma: no cover
+
+    async def fake_connect(conninfo: str, *, autocommit: bool = False) -> _FakeConnection:
+        con = _FakeConnection(blocking_notifies)
+        created.append(con)
+        return con
+
+    monkeypatch.setattr(psycopg.AsyncConnection, "connect", staticmethod(fake_connect))
+
+    async def run() -> None:
+        consumer: asyncio.Task[psycopg.Notify] | None = None
+        try:
+            with pytest.raises(RuntimeError, match="already running"):
+                async with pg.listen("jobs") as notifies:
+
+                    async def consume() -> psycopg.Notify:
+                        return await anext(notifies)
+
+                    consumer = asyncio.create_task(consume())
+                    await entered.wait()
+        finally:
+            if consumer is not None:
+                consumer.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await consumer
+
+    asyncio.run(run())
+    assert len(created) == 1
+    assert created[0].closed is True
+
+
 def test_listen_on_connect_non_transient_error_propagates_and_closes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

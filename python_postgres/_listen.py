@@ -3,7 +3,7 @@ import logging
 import random
 import time
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
-from contextlib import asynccontextmanager
+from contextlib import aclosing, asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -37,9 +37,10 @@ async def listen_channels(
         while True:
             assert state.con is not None
             try:
-                async for notify in state.con.notifies():
-                    backoff.reset()
-                    yield notify
+                async with aclosing(state.con.notifies()) as con_notifies:
+                    async for notify in con_notifies:
+                        backoff.reset()
+                        yield notify
                 raise psycopg.OperationalError("LISTEN connection closed unexpectedly.")
             except _reconnect_errors as exc:
                 await _safe_close(state.con)
@@ -55,10 +56,12 @@ async def listen_channels(
     try:
         yield stream
     finally:
-        await stream.aclose()
-        if state.con is not None:
-            await _safe_close(state.con)
-            state.con = None
+        try:
+            await stream.aclose()
+        finally:
+            if state.con is not None:
+                await _safe_close(state.con)
+                state.con = None
 
 
 @dataclass(slots=True)
