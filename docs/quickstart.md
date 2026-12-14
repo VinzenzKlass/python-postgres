@@ -241,3 +241,21 @@ pg = Postgres(conninfo="postgresql://postgres:password@localhost:5432/mydb?sslmo
 # Extra libpq parameters
 pg = Postgres("postgres", "password", "localhost", sslmode="require", application_name="my-app")
 ```
+
+## LISTEN / NOTIFY
+
+Subscribe to PostgreSQL `LISTEN/NOTIFY` channels on a dedicated autocommit connection outside the pool, with automatic
+reconnection and deterministic cleanup:
+
+```python
+# Send a notification (or call tran.notify(...) inside pg.transaction())
+await pg.notify("jobs", "job-42")
+
+# Listen on one or more channels
+async with pg.listen("jobs") as notifies:
+    async for notify in notifies:
+        print(notify.channel, notify.payload)
+```
+
+See the [LISTEN / NOTIFY guide](guides/listen_notify.md) for `on_connect` state resyncing, backoff tuning, and TCP
+keepalives.

@@ -305,13 +305,40 @@ class Postgres:
         Subscribe to one or more PostgreSQL `LISTEN/NOTIFY` channels on a dedicated autocommit
         connection outside the pool, with automatic reconnect and capped exponential backoff.
 
-        :param channels: One or more channel names to listen on.
+        Because the connection is opened directly from the client's `conninfo` rather than borrowed
+        from the pool, it does not occupy a pool slot or hit `max_lifetime`. Exiting the context
+        manager — including via early `break`, an exception, or `asyncio.CancelledError` — closes
+        the connection deterministically.
+
+        Transient connection errors (`psycopg.OperationalError`, `psycopg.InterfaceError`,
+        `OSError`) on the initial connect or mid-stream are retried indefinitely with capped
+        exponential backoff and jitter until the connection recovers or the task is cancelled.
+        Backoff resets only after receiving a notification or remaining connected for at least
+        `backoff_reset_after` seconds, so immediate drops during `notifies()` continue to back off.
+
+        If `on_connect` is provided, it runs immediately after `LISTEN` succeeds on both the
+        initial connection and every reconnect, enabling race-free "subscribe first, then sync"
+        state loading. Transient `psycopg` connection errors or `OSError` raised inside
+        `on_connect` trigger a reconnect retry; all other exceptions close the connection and
+        propagate immediately.
+
+        For faster detection of half-open TCP connections, pass libpq keepalive parameters when
+        constructing `Postgres` (e.g. `keepalives=1`, `keepalives_idle=30`,
+        `keepalives_interval=10`, `keepalives_count=3`).
+
+        :param channels: One or more non-empty channel names to listen on. Safely quoted with
+                         `psycopg.sql.Identifier` and deduplicated in order.
         :param on_connect: Optional async callback invoked immediately after `LISTEN` succeeds on
                            initial connect and after every reconnect.
-        :param backoff_initial: Initial reconnect backoff delay in seconds. Default is 1.0.
-        :param backoff_max: Maximum reconnect backoff delay in seconds. Default is 60.0.
+        :param backoff_initial: Initial reconnect backoff delay in seconds. Must be positive.
+                                Default is 1.0.
+        :param backoff_max: Maximum reconnect backoff delay in seconds. Must be
+                            `>= backoff_initial`. Default is 60.0.
         :param backoff_reset_after: Seconds a connection must remain active before resetting
-                                    backoff on a subsequent disconnect. Default is 30.0.
+                                    backoff on a subsequent disconnect. Must be non-negative.
+                                    Default is 30.0.
+        :raises ValueError: If no channels are given, any channel name is empty, or backoff
+                            parameters are invalid.
         """
         async with listen_channels(
             self._conninfo,
@@ -325,10 +352,15 @@ class Postgres:
 
     async def notify(self, channel: str, payload: str = "") -> None:
         """
-        Send a notification on a PostgreSQL `LISTEN/NOTIFY` channel using `pg_notify`.
+        Send a notification on a PostgreSQL `LISTEN/NOTIFY` channel using `pg_notify(%s, %s)`.
 
-        :param channel: The channel name to notify.
+        Channel names are passed as parameters without case folding, matching the quoted
+        identifiers subscribed by `listen`. To deliver a notification atomically on commit (and
+        discard it on rollback), call `Transaction.notify` inside `async with pg.transaction()`.
+
+        :param channel: The non-empty channel name to notify.
         :param payload: Optional notification payload string. Defaults to `""`.
+        :raises ValueError: If `channel` is empty.
         """
         if not channel:
             raise ValueError("Channel name must be non-empty.")

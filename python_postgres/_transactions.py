@@ -33,11 +33,14 @@ class Transaction:
 
     async def notify(self, channel: str, payload: str = "") -> None:
         """
-        Send a notification on a PostgreSQL `LISTEN/NOTIFY` channel using `pg_notify`.
-        The notification is delivered when the surrounding transaction commits.
+        Send a notification on a PostgreSQL `LISTEN/NOTIFY` channel using `pg_notify(%s, %s)`.
 
-        :param channel: The channel name to notify.
+        PostgreSQL holds the notification until the surrounding transaction commits and discards it
+        if the transaction rolls back, ensuring listeners only observe committed state.
+
+        :param channel: The non-empty channel name to notify.
         :param payload: Optional notification payload string. Defaults to `""`.
+        :raises ValueError: If `channel` is empty.
         """
         if not channel:
             raise ValueError("Channel name must be non-empty.")
